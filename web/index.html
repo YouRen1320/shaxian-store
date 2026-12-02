@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>沙县小吃门店 · 交互预览</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden;background:#1b2028;color:#f4f1ea;
+    font-family:"Microsoft YaHei","PingFang SC",sans-serif}
+  #app{position:relative;width:100%;height:100%}
+  canvas{display:block;width:100%;height:100%}
+  #hud{position:absolute;top:22px;left:26px;pointer-events:none;text-shadow:0 2px 12px #000a}
+  #hud h1{font-size:26px;font-weight:700;letter-spacing:2px}
+  #hud p{font-size:13px;opacity:.72;margin-top:6px}
+  #tips{position:absolute;bottom:24px;left:26px;font-size:12px;opacity:.72;
+    background:#0c1119aa;padding:10px 14px;border-radius:8px;pointer-events:none}
+  #tips b{color:#ffcf87}
+  #panel{position:absolute;top:22px;right:26px;width:310px;background:#111722e8;
+    border:1px solid #ffffff22;border-radius:12px;padding:18px;backdrop-filter:blur(12px);
+    box-shadow:0 16px 40px #0008;transform:translateX(380px);transition:transform .35s cubic-bezier(.2,.8,.2,1)}
+  #panel.open{transform:none}
+  #panel h2{font-size:18px;color:#ffd08a;margin-bottom:4px}
+  #panel .sub{font-size:11px;opacity:.55;margin-bottom:12px}
+  #panel p{font-size:13px;line-height:1.75;opacity:.9}
+  #close{position:absolute;top:10px;right:12px;background:none;border:none;color:#fff;
+    font-size:22px;cursor:pointer;opacity:.6;line-height:1}
+  #close:hover{opacity:1}
+  #dots{position:absolute;inset:0;pointer-events:none}
+  .dot{position:absolute;pointer-events:auto;cursor:pointer;width:22px;height:22px;
+    border-radius:50%;border:2px solid #fff;background:#ffb347cc;transform:translate(-50%,-50%);
+    box-shadow:0 0 0 6px #ffb34733,0 3px 10px #0008;animation:pulse 2.4s infinite}
+  .dot:hover{background:#ffd27f;box-shadow:0 0 0 10px #ffb34755,0 3px 10px #0008}
+  .dot::after{content:attr(data-label);position:absolute;left:30px;top:2px;white-space:nowrap;
+    background:#111722ee;padding:3px 8px;border-radius:5px;font-size:11px;color:#fff;
+    opacity:0;transform:translateX(-4px);transition:opacity .18s,transform .18s;pointer-events:none}
+  .dot:hover::after{opacity:1;transform:none}
+  @keyframes pulse{50%{box-shadow:0 0 0 12px #ffb34700,0 3px 10px #0008}}
+  #loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    background:#1b2028;z-index:10;font-size:15px;letter-spacing:2px;transition:opacity .4s}
+  #loading.hidden{opacity:0;pointer-events:none}
+  #err{position:absolute;inset:0;display:none;align-items:center;justify-content:center;
+    background:#1b2028;z-index:11;padding:40px;text-align:center;color:#ff9b9b;font-size:14px}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="loading">正在载入门店模型…</div>
+  <div id="err"></div>
+  <div id="hud"><h1>沙县小吃 · 门店</h1><p>写实场景交互预览 · 黄昏 / 35mm</p></div>
+  <div id="tips"><b>左键拖拽</b> 旋转　<b>滚轮</b> 缩放　<b>右键拖拽</b> 平移　<b>点击光点</b> 查看细节</div>
+  <div id="dots"></div>
+  <div id="panel">
+    <button id="close" title="关闭">×</button>
+    <h2 id="ptitle"></h2><div class="sub" id="psub"></div><p id="pbody"></p>
+  </div>
+</div>
+<script type="importmap">
+{"imports":{"three":"./vendor/three.module.js"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from './vendor/OrbitControls.js';
+import { GLTFLoader } from './vendor/GLTFLoader.js';
+
+/* 场景采用 Three.js 的 Y-up 坐标；Blender 点为 (bx,by,bz) -> (bx, bz, -by) */
+const toScene = (bx,by,bz)=> new THREE.Vector3(bx, bz, -by);
+
+const app = document.getElementById('app');
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(38, innerWidth/innerHeight, 0.1, 300);
+camera.position.set(10.5, 6.4, 14.5);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+app.insertBefore(renderer.domElement, app.firstChild);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 2.4, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.07;
+controls.minDistance = 5;
+controls.maxDistance = 40;
+controls.minPolarAngle = 0.12;            // 可以从高处俯视
+controls.maxPolarAngle = Math.PI/2 - 0.02; // 不能钻到地面以下
+controls.update();
+
+/* ---------- 黄昏天空 + 环境反射 ---------- */
+function duskSkyTexture(){
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 512;
+  const g = c.getContext('2d');
+  const grd = g.createLinearGradient(0,0,0,512);
+  grd.addColorStop(0.00, '#2f4266');
+  grd.addColorStop(0.42, '#8d7f92');
+  grd.addColorStop(0.55, '#e79a63');
+  grd.addColorStop(0.66, '#b9744f');
+  grd.addColorStop(1.00, '#3a312b');
+  g.fillStyle = grd; g.fillRect(0,0,1024,512);
+  // 地平线附近的暖光晕
+  const glow = g.createRadialGradient(760,300,10,760,300,260);
+  glow.addColorStop(0,'#ffd9a8cc'); glow.addColorStop(1,'#ffd9a800');
+  g.fillStyle = glow; g.fillRect(0,0,1024,512);
+  const tex = new THREE.CanvasTexture(c);
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+const skyTex = duskSkyTexture();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromEquirectangular(skyTex).texture;
+scene.background = skyTex;
+scene.fog = new THREE.Fog(0xc98a63, 48, 120);
+
+/* ---------- 灯光：夕阳 + 天光 + 店内暖光 ---------- */
+const sun = new THREE.DirectionalLight(0xffb27a, 2.6);
+sun.position.set(14, 9, 10);
+sun.target.position.set(0, 1.5, 0);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048,2048);
+sun.shadow.camera.left=-18; sun.shadow.camera.right=18;
+sun.shadow.camera.top=14; sun.shadow.camera.bottom=-6;
+sun.shadow.camera.near=1; sun.shadow.camera.far=60;
+sun.shadow.bias=-0.0004;
+scene.add(sun, sun.target);
+scene.add(new THREE.HemisphereLight(0x9ab4dc, 0x6d5a4b, 1.15));
+// 店内暖光（Blender 坐标约 (-2.5,~1.0,3.9) → 场景 z 为负）
+[-2.5, 2.5].forEach(x=>{
+  const p = new THREE.PointLight(0xffb066, 22, 14, 2);
+  p.position.copy(toScene(x, 1.0, 3.6));
+  scene.add(p);
+});
+// 招牌射灯
+[-3.7, 0, 3.7].forEach(x=>{
+  const s = new THREE.SpotLight(0xffd9a0, 34, 18, Math.PI/6, 0.5, 1.6);
+  s.position.copy(toScene(x, -0.5, 4.9));
+  s.target.position.copy(toScene(x*0.85, -0.5, 4.2));
+  scene.add(s, s.target);
+});
+// 路灯
+const street = new THREE.PointLight(0xffc07a, 26, 20, 2);
+street.position.copy(toScene(7.05, -2.7, 4.15));
+scene.add(street);
+
+/* ---------- 载入模型 ---------- */
+let root = null;
+const meshes = [];
+new GLTFLoader().load('./shaxian.glb', gltf => {
+  root = gltf.scene;
+  root.traverse(o=>{
+    if(o.isMesh){
+      meshes.push(o);
+      o.castShadow = true;
+      o.receiveShadow = true;
+      const m = o.material;
+      if(m && m.transmission !== undefined && m.transmission > 0.5){
+        m.transmission = 1.0;
+        m.thickness = 0.012;
+        m.roughness = 0.03;
+        m.ior = 1.45;
+        m.envMapIntensity = 1.0;
+        m.side = THREE.DoubleSide;
+      }
+    }
+  });
+  scene.add(root);
+  document.getElementById('loading').classList.add('hidden');
+  setupDots();
+}, undefined, err => {
+  const e = document.getElementById('err');
+  e.style.display='flex';
+  e.textContent='模型载入失败：'+err.message+'（请通过本地 HTTP 服务打开此页面）';
+  console.error(err);
+});
+
+/* ---------- 交互热点 ---------- */
+const INFO = [
+  {t:'沙县小吃招牌', s:'红底金字 · 挤出网格', b:'四个中文字在 Blender 中已转为网格，打开 .blend 不依赖系统字体。三盏射灯在黄昏中打亮牌面。', p:toScene(0,-0.7,4.3)},
+  {t:'红白条纹遮阳棚', s:'斜面棚布 + 金属支架', b:'八片红白相间的棚布向前倾斜，前缘带波浪形垂边，为橱窗遮挡夕阳。', p:toScene(0,-2.0,3.2)},
+  {t:'竹蒸笼与蒸汽', s:'橱窗内 · 四层蒸笼', b:'透过透射玻璃可见橱窗后堆叠的竹蒸笼，上方几缕半透明蒸汽模拟刚出锅的效果。', p:toScene(-3.9,0.3,1.7)},
+  {t:'拌面碗与筷子', s:'门前木桌', b:'桌面有拌面碗、面条卷、葱花和一双竹筷；旁边还摆了一碗馄饨。', p:toScene(-2.9,-3.25,0.95)},
+  {t:'菜单灯箱', s:'棚檐下 · 自发光面板', b:'灯箱展示“拌面 蒸饺 馄饨 炖罐”，挂在遮阳棚前缘，黄昏下清晰可读。', p:toScene(4.1,-2.25,3.0)},
+  {t:'玻璃橱窗与门', s:'透射材质 · 双开门', b:'玻璃使用 Principled BSDF 的 Transmission，可透视店内暖光、柜台和陈设。', p:toScene(1.8,-0.15,1.6)},
+];
+const dotsEl = document.getElementById('dots');
+const panel = document.getElementById('panel');
+function setupDots(){
+  INFO.forEach(info=>{
+    const el = document.createElement('div');
+    el.className='dot';
+    el.dataset.label=info.t;
+    dotsEl.appendChild(el);
+    el.addEventListener('click', ev=>{
+      ev.stopPropagation();
+      document.getElementById('ptitle').textContent=info.t;
+      document.getElementById('psub').textContent=info.s;
+      document.getElementById('pbody').textContent=info.b;
+      panel.classList.add('open');
+      flyTo(info.p);
+    });
+  });
+}
+document.getElementById('close').onclick = e=>{e.stopPropagation();panel.classList.remove('open');};
+renderer.domElement.addEventListener('pointerdown', ()=>panel.classList.remove('open'));
+
+let fly=null;
+function flyTo(target){
+  const dir = camera.position.clone().sub(controls.target).normalize();
+  const dist = Math.min(12, Math.max(6, camera.position.distanceTo(controls.target)*0.7));
+  fly = {from:camera.position.clone(), to:target.clone().add(dir.multiplyScalar(dist)),
+         tf:controls.target.clone(), tt:target.clone(), k:0};
+}
+
+/* ---------- 渲染循环 ---------- */
+const proj = new THREE.Vector3();
+function tick(){
+  requestAnimationFrame(tick);
+  if(fly){
+    fly.k = Math.min(1, fly.k+0.03);
+    const s = fly.k*fly.k*(3-2*fly.k);
+    camera.position.lerpVectors(fly.from, fly.to, s);
+    controls.target.lerpVectors(fly.tf, fly.tt, s);
+    if(fly.k>=1) fly=null;
+  }
+  controls.update();
+  if(dotsEl.children.length){
+    INFO.forEach((info,i)=>{
+      proj.copy(info.p).project(camera);
+      const el = dotsEl.children[i];
+      const visible = proj.z < 1 && Math.abs(proj.x)<1.1 && Math.abs(proj.y)<1.1;
+      el.style.display = visible ? 'block' : 'none';
+      el.style.left = (proj.x*0.5+0.5)*innerWidth + 'px';
+      el.style.top  = (-proj.y*0.5+0.5)*innerHeight + 'px';
+    });
+  }
+  renderer.render(scene,camera);
+}
+tick();
+
+addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>
